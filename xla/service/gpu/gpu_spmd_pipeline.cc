@@ -114,8 +114,7 @@ void AddSPMDPasses(
       (*auto_sharding_func)(spmd_pipeline);
     }
     spmd_pipeline.AddPass<ShardingPropagation>(
-        /*is_spmd=*/true, /*propagate_metadata=*/false,
-        config.allow_spmd_sharding_propagation_to_output());
+        /*is_spmd=*/true, /*propagate_metadata=*/false);
   }
   std::optional<int64_t> oper_size_threshold = std::nullopt;
   if (hlo_module->config()
@@ -155,7 +154,6 @@ void AddSPMDPasses(
   // we need to call the inliner again here.
   spmd_pipeline.AddPass<xla::CallInliner>(
       /*single_call_site=*/false,
-      /*update_domain=*/false,
       /*composites_to_preserve=*/absl::flat_hash_set<std::string>{},
       /*override_policy=*/
       [](const xla::CallGraph& call_graph,

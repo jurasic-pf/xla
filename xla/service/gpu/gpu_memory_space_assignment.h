@@ -25,13 +25,15 @@ limitations under the License.
 #include "xla/hlo/ir/hlo_instruction.h"
 #include "xla/layout.h"
 #include "xla/service/buffer_assignment.h"
+#include "xla/service/hlo_value.h"
 #include "xla/xla.pb.h"
 
 namespace xla::gpu {
 
-// Frontend attribute names for specifying memory spaces on custom call
-// operands and results. The format is {index:memory_space,...}, e.g.
-// "{0:1,2:1}" means operand/result 0 and 2 should be in memory space 1.
+// Frontend attribute names for specifying memory spaces on custom call and
+// dynamic-slice fusion operands and results. The format is
+// {index:memory_space,...}, e.g. "{0:1,2:1}" means operand/result 0 and 2
+// should be in memory space 1.
 inline constexpr absl::string_view kOperandsMemorySpacesAttr =
     "operands_memory_spaces";
 inline constexpr absl::string_view kResultsMemorySpacesAttr =
@@ -67,11 +69,19 @@ ParseIndexMemorySpacePairs(absl::string_view str);
 // buffers registered with the collective runtime ahead of time.
 bool RequiresCollectiveSymmetricMemorySpace(const HloInstruction* inst);
 
+// Returns true if the given operand use requires collective memory space.
+bool RequiresCollectiveInput(const HloUse& use, const DebugOptions& option);
+
+// Returns true if the given HLO value definition requires collective memory
+// space.
+bool RequiresCollectiveOutput(const HloValue& value,
+                              const DebugOptions& option);
+
 // Creates a buffer colorer that assigns memory space colors to HLO values
 // during buffer assignment. It handles:
 //  - Collective operations (all-reduce, all-gather, etc.) → kCollective
-//  - Custom call `operands_memory_spaces` / `results_memory_spaces` frontend
-//    attributes (e.g. emitted by Mosaic for multimem/symmetric buffers) →
+//  - Custom call and dynamic-slice fusion `operands_memory_spaces` /
+//    `results_memory_spaces` frontend attributes (e.g. for symmetric buffers) →
 //    requested memory space
 //  - Everything else → kDefault
 BufferAssigner::Colorer CreateColorer(const DebugOptions& option);

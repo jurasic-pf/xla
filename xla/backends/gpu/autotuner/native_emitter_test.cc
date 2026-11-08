@@ -20,8 +20,10 @@ limitations under the License.
 
 #include <cstdint>
 #include <memory>
+#include <utility>
 #include <vector>
 
+#include "absl/log/check.h"
 #include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
 #include "absl/status/statusor.h"
@@ -47,9 +49,33 @@ limitations under the License.
 namespace xla::gpu {
 namespace {
 
+using ::testing::HasSubstr;
 using ::testing::UnorderedElementsAre;
 using ::tsl::proto_testing::EqualsProto;
 using ::xla::xtile::BlockLevelFusionConfig;
+
+// Returns the default platform.
+se::Platform* GetDefaultPlatform() {
+  absl::StatusOr<se::Platform*> platform = PlatformUtil::GetDefaultPlatform();
+  CHECK_OK(platform.status());
+  return *platform;
+}
+
+// Returns the compiler registered for `platform`.
+std::unique_ptr<Compiler> GetCompilerForPlatform(se::Platform* platform) {
+  absl::StatusOr<std::unique_ptr<Compiler>> compiler =
+      Compiler::GetForPlatform(platform->id());
+  CHECK_OK(compiler.status());
+  return *std::move(compiler);
+}
+
+// Returns the first device executor of `platform`.
+se::StreamExecutor* GetStreamExecutor(se::Platform* platform) {
+  absl::StatusOr<se::StreamExecutor*> stream_executor =
+      platform->ExecutorForDevice(0);
+  CHECK_OK(stream_executor.status());
+  return *stream_executor;
+}
 
 const char kReductionFusionHlo[] = R"(
 HloModule m
@@ -117,10 +143,12 @@ ENTRY %entry_computation (p0: f32[32,16], p1: f32[32,16]) -> (f32[32,16], f32[32
 class NativeEmitterBackendTest : public HloHardwareIndependentTestBase {
  protected:
   NativeEmitterBackendTest()
-      : platform_(PlatformUtil::GetDefaultPlatform().value()),
-        stream_executor_(platform_->ExecutorForDevice(0).value()),
+      : debug_options_(
+            HloHardwareIndependentTestBase::GetDebugOptionsForTest()),
+        platform_(GetDefaultPlatform()),
+        stream_executor_(GetStreamExecutor(platform_)),
         target_config_(stream_executor_),
-        compiler_(Compiler::GetForPlatform(platform_->id()).value()),
+        compiler_(GetCompilerForPlatform(platform_)),
         backend_(&debug_options_, compiler_.get(), &target_config_) {
     debug_options_.set_xla_gpu_libnvjitlink_mode(
         xla::DebugOptions::LIB_NV_JIT_LINK_MODE_DISABLED);
@@ -217,6 +245,26 @@ TEST_F(NativeEmitterBackendTest,
   // GetSupportedConfigs should return an empty vector as it doesn't support the
   // fusion.
   ASSERT_TRUE(configs.empty());
+}
+
+TEST_F(NativeEmitterBackendTest, RefusesDefaultAndApplyConfigForTritonFusions) {
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(kCustomFusionHlo));
+  HloInstruction* fusion = module->entry_computation()->root_instruction();
+  EXPECT_THAT(backend_.GetDefaultConfig(*fusion),
+              absl_testing::StatusIs(absl::StatusCode::kInvalidArgument,
+                                     HasSubstr("unsupported instruction")));
+
+  BackendConfig config;
+  config.mutable_native_emitter();
+  EXPECT_THAT(backend_.ApplyConfig(*fusion, config),
+              absl_testing::StatusIs(absl::StatusCode::kInvalidArgument,
+                                     HasSubstr("unsupported instruction")));
+  // The Triton config must be left untouched.
+  ASSERT_OK_AND_ASSIGN(GpuBackendConfig gpu_backend_config,
+                       fusion->backend_config<GpuBackendConfig>());
+  EXPECT_TRUE(gpu_backend_config.fusion_backend_config()
+                  .has_block_level_fusion_config());
 }
 
 TEST_F(NativeEmitterBackendTest, ApplyConfig) {

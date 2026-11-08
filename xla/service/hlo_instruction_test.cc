@@ -1259,6 +1259,24 @@ TEST_F(HloInstructionTest, IdenticalInstructions) {
   EXPECT_FALSE(Identical(
       *HloInstruction::CreateBinary(shape, HloOpcode::kAdd, op1, op2),
       *HloInstruction::CreateBinary(shape, HloOpcode::kDivide, op1, op2)));
+
+  // AfterAll and AddDependency.
+  auto token1 = HloInstruction::CreateToken();
+  auto token2 = HloInstruction::CreateToken();
+  EXPECT_TRUE(Identical(*token1, *token2));
+  EXPECT_TRUE(Identical(*HloInstruction::CreateAfterAll({token1.get()}),
+                        *HloInstruction::CreateAfterAll({token1.get()})));
+  EXPECT_FALSE(Identical(*HloInstruction::CreateAfterAll({token1.get()}),
+                         *HloInstruction::CreateAfterAll({token2.get()})));
+  EXPECT_TRUE(
+      Identical(*HloInstruction::CreateAddDependency(op1, token1.get()),
+                *HloInstruction::CreateAddDependency(op1, token1.get())));
+  EXPECT_FALSE(
+      Identical(*HloInstruction::CreateAddDependency(op1, token1.get()),
+                *HloInstruction::CreateAddDependency(op2, token1.get())));
+  EXPECT_FALSE(
+      Identical(*HloInstruction::CreateAddDependency(op1, token1.get()),
+                *HloInstruction::CreateAddDependency(op1, token2.get())));
 }
 
 TEST_F(HloInstructionTest, IdenticalCallInstructions) {
@@ -2669,6 +2687,49 @@ TEST_F(HloInstructionTest, GatherDoesNotReuseElements) {
   const HloInstruction* root = module->entry_computation()->root_instruction();
   EXPECT_FALSE(root->ReusesOperandElements(0));
   EXPECT_FALSE(root->ReusesOperandElements(1));
+}
+
+TEST_F(HloInstructionTest, NonOverlappingReduceWindowDoesNotReuseElements) {
+  constexpr char kHloString[] = R"(
+  HloModule test_module
+
+  add {
+    lhs = f32[] parameter(0)
+    rhs = f32[] parameter(1)
+    ROOT add = f32[] add(lhs, rhs)
+  }
+
+  ENTRY test {
+    input = f32[50,60] parameter(0)
+    init = f32[] constant(0)
+    ROOT reduce-window = f32[50,2] reduce-window(input, init),
+      window={size=1x32 stride=1x32 pad=0_0x0_4}, to_apply=add
+  })";
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(kHloString));
+  const HloInstruction* root = module->entry_computation()->root_instruction();
+  EXPECT_FALSE(root->ReusesOperandElements(0));
+  EXPECT_TRUE(root->ReusesOperandElements(1));
+}
+
+TEST_F(HloInstructionTest, OverlappingReduceWindowReusesElements) {
+  constexpr char kHloString[] = R"(
+  HloModule test_module
+
+  add {
+    lhs = f32[] parameter(0)
+    rhs = f32[] parameter(1)
+    ROOT add = f32[] add(lhs, rhs)
+  }
+
+  ENTRY test {
+    input = f32[50,60] parameter(0)
+    init = f32[] constant(0)
+    ROOT reduce-window = f32[50,58] reduce-window(input, init),
+      window={size=1x3 stride=1x1}, to_apply=add
+  })";
+  ASSERT_OK_AND_ASSIGN(auto module, ParseAndReturnVerifiedModule(kHloString));
+  const HloInstruction* root = module->entry_computation()->root_instruction();
+  EXPECT_TRUE(root->ReusesOperandElements(0));
 }
 
 TEST_F(HloInstructionTest, BackendConfigCanContainNonFiniteFloats) {

@@ -36,6 +36,7 @@ limitations under the License.
 #include "xla/backends/cpu/alignment.h"
 #include "xla/backends/cpu/nanort/nanort_client.h"
 #include "xla/backends/cpu/nanort/nanort_executable.h"
+#include "xla/backends/gpu/runtime/command_buffer_requests.h"
 #include "xla/backends/gpu/runtime/command_state.h"
 #include "xla/backends/gpu/runtime/thunk.h"
 #include "xla/core/host_offloading/host_offloading_executable.h"
@@ -53,7 +54,9 @@ limitations under the License.
 #include "xla/service/shaped_slice.h"
 #include "xla/shape_util.h"
 #include "xla/stream_executor/device_address.h"
+#include "xla/stream_executor/event.h"
 #include "xla/stream_executor/memory_space.h"
+#include "xla/stream_executor/mock_stream_executor.h"
 #include "xla/stream_executor/platform_manager.h"
 #include "xla/stream_executor/stream_executor.h"
 #include "xla/stream_executor/stream_executor_address_allocator.h"
@@ -154,10 +157,12 @@ TEST(HostExecuteStartThunkTest, SingleArgSingleResult) {
       service_executable_run_options, allocations, stream.get(), stream.get(),
       nullptr, nullptr, nullptr, {}, &scoped_state);
 
-  Thunk::InitializeParams init_params{.executor = stream_executor,
-                                      .buffer_allocations = &allocations,
-                                      .stream = stream.get(),
-                                      .execution_scoped_state = &scoped_state};
+  CommandBufferRequests command_buffer_requests;
+  Thunk::InitializeParams init_params(&command_buffer_requests);
+  init_params.executor = stream_executor;
+  init_params.buffer_allocations = &allocations;
+  init_params.stream = stream.get();
+  init_params.execution_scoped_state = &scoped_state;
   ASSERT_OK(thunk->Initialize(init_params));
   ASSERT_OK(thunk->ExecuteOnStream(params));
 
@@ -230,10 +235,12 @@ TEST(HostExecuteStartThunkTest, RecordCommandBufferSingleArgSingleResult) {
       service_executable_run_options, allocations, stream.get(), stream.get(),
       nullptr, nullptr, nullptr, {}, &scoped_state);
 
-  Thunk::InitializeParams init_params{.executor = stream_executor,
-                                      .buffer_allocations = &allocations,
-                                      .stream = stream.get(),
-                                      .execution_scoped_state = &scoped_state};
+  CommandBufferRequests command_buffer_requests;
+  Thunk::InitializeParams init_params(&command_buffer_requests);
+  init_params.executor = stream_executor;
+  init_params.buffer_allocations = &allocations;
+  init_params.stream = stream.get();
+  init_params.execution_scoped_state = &scoped_state;
 
   CommandStateManager state;
   Command::RecordParams record_params = {state};
@@ -321,10 +328,12 @@ TEST(HostExecuteStartThunkTest, MultiArgMultipleResult) {
       service_executable_run_options, allocations, stream.get(), stream.get(),
       nullptr, nullptr, nullptr, {}, &scoped_state);
 
-  Thunk::InitializeParams init_params{.executor = stream_executor,
-                                      .buffer_allocations = &allocations,
-                                      .stream = stream.get(),
-                                      .execution_scoped_state = &scoped_state};
+  CommandBufferRequests command_buffer_requests;
+  Thunk::InitializeParams init_params(&command_buffer_requests);
+  init_params.executor = stream_executor;
+  init_params.buffer_allocations = &allocations;
+  init_params.stream = stream.get();
+  init_params.execution_scoped_state = &scoped_state;
   ASSERT_OK(thunk->Initialize(init_params));
   ASSERT_OK(thunk->ExecuteOnStream(params));
 
@@ -408,10 +417,12 @@ TEST(HostExecuteStartThunkTest, ArgAndResultPinnedOnHost) {
       service_executable_run_options, allocations, stream.get(), stream.get(),
       nullptr, nullptr, nullptr, {}, &scoped_state);
 
-  Thunk::InitializeParams init_params{.executor = stream_executor,
-                                      .buffer_allocations = &allocations,
-                                      .stream = stream.get(),
-                                      .execution_scoped_state = &scoped_state};
+  CommandBufferRequests command_buffer_requests;
+  Thunk::InitializeParams init_params(&command_buffer_requests);
+  init_params.executor = stream_executor;
+  init_params.buffer_allocations = &allocations;
+  init_params.stream = stream.get();
+  init_params.execution_scoped_state = &scoped_state;
   ASSERT_OK(thunk->Initialize(init_params));
   ASSERT_OK(thunk->ExecuteOnStream(params));
 
@@ -487,10 +498,12 @@ TEST(HostExecuteStartThunkTest, ArgAndResultInSharedMemory) {
       service_executable_run_options, allocations, stream.get(), stream.get(),
       nullptr, nullptr, nullptr, {}, &scoped_state);
 
-  Thunk::InitializeParams init_params{.executor = stream_executor,
-                                      .buffer_allocations = &allocations,
-                                      .stream = stream.get(),
-                                      .execution_scoped_state = &scoped_state};
+  CommandBufferRequests command_buffer_requests;
+  Thunk::InitializeParams init_params(&command_buffer_requests);
+  init_params.executor = stream_executor;
+  init_params.buffer_allocations = &allocations;
+  init_params.stream = stream.get();
+  init_params.execution_scoped_state = &scoped_state;
   ASSERT_OK(thunk->Initialize(init_params));
   ASSERT_OK(thunk->ExecuteOnStream(params));
 
@@ -553,10 +566,12 @@ TEST(HostExecuteStartThunkTest, ArgAndResultNonRegisteredHostMemory) {
       service_executable_run_options, allocations, stream.get(), stream.get(),
       nullptr, nullptr, nullptr, {}, &scoped_state);
 
-  Thunk::InitializeParams init_params{.executor = stream_executor,
-                                      .buffer_allocations = &allocations,
-                                      .stream = stream.get(),
-                                      .execution_scoped_state = &scoped_state};
+  CommandBufferRequests command_buffer_requests;
+  Thunk::InitializeParams init_params(&command_buffer_requests);
+  init_params.executor = stream_executor;
+  init_params.buffer_allocations = &allocations;
+  init_params.stream = stream.get();
+  init_params.execution_scoped_state = &scoped_state;
   ASSERT_OK(thunk->Initialize(init_params));
   ASSERT_OK(thunk->ExecuteOnStream(params));
 
@@ -625,10 +640,12 @@ TEST(HostExecuteStartThunkTest, TestErrorPropagationFromExecuteEvent) {
       service_executable_run_options, allocations, stream.get(), stream.get(),
       nullptr, nullptr, nullptr, {}, &scoped_state);
 
-  Thunk::InitializeParams init_params{.executor = stream_executor,
-                                      .buffer_allocations = &allocations,
-                                      .stream = stream.get(),
-                                      .execution_scoped_state = &scoped_state};
+  CommandBufferRequests command_buffer_requests;
+  Thunk::InitializeParams init_params(&command_buffer_requests);
+  init_params.executor = stream_executor;
+  init_params.buffer_allocations = &allocations;
+  init_params.stream = stream.get();
+  init_params.execution_scoped_state = &scoped_state;
   ASSERT_OK(thunk->Initialize(init_params));
   ASSERT_OK(thunk->ExecuteOnStream(params));
 
@@ -666,10 +683,12 @@ TEST(HostExecuteDoneThunkTest, WaitingOnAvailableEvent) {
     available_event.SetStateConcrete();
   }
 
-  Thunk::InitializeParams init_params{.executor = stream_executor,
-                                      .buffer_allocations = &allocations,
-                                      .stream = stream.get(),
-                                      .execution_scoped_state = &scoped_state};
+  CommandBufferRequests command_buffer_requests;
+  Thunk::InitializeParams init_params(&command_buffer_requests);
+  init_params.executor = stream_executor;
+  init_params.buffer_allocations = &allocations;
+  init_params.stream = stream.get();
+  init_params.execution_scoped_state = &scoped_state;
   ASSERT_OK(thunk.Initialize(init_params));
   ASSERT_OK(thunk.ExecuteOnStream(params));
 }
@@ -700,13 +719,55 @@ TEST(HostExecuteDoneThunkTest, WaitingOnErrorEvent) {
     error_event.SetError(Internal("Test error"));
   }
 
-  Thunk::InitializeParams init_params{.executor = stream_executor,
-                                      .buffer_allocations = &allocations,
-                                      .stream = stream.get(),
-                                      .execution_scoped_state = &scoped_state};
+  CommandBufferRequests command_buffer_requests;
+  Thunk::InitializeParams init_params(&command_buffer_requests);
+  init_params.executor = stream_executor;
+  init_params.buffer_allocations = &allocations;
+  init_params.stream = stream.get();
+  init_params.execution_scoped_state = &scoped_state;
   ASSERT_OK(thunk.Initialize(init_params));
   EXPECT_THAT(thunk.ExecuteOnStream(params),
               absl_testing::StatusIs(absl::StatusCode::kInternal));
+}
+
+TEST(HostExecuteAsyncEventsTest, CreateAndExtractEvents) {
+  se::MockStreamExecutor executor0;
+  se::MockStreamExecutor executor1;
+  EXPECT_CALL(executor0, device_ordinal()).WillRepeatedly(::testing::Return(0));
+  EXPECT_CALL(executor1, device_ordinal()).WillRepeatedly(::testing::Return(1));
+  EXPECT_CALL(executor0, CreateEvent()).WillRepeatedly([]() {
+    return std::unique_ptr<se::Event>(nullptr);
+  });
+  EXPECT_CALL(executor1, CreateEvent()).WillRepeatedly([]() {
+    return std::unique_ptr<se::Event>(nullptr);
+  });
+
+  HostExecuteAsyncEvents events(/*devices_per_host=*/2);
+
+  ASSERT_OK_AND_ASSIGN(auto event0_run1,
+                       events.CreateEvent(&executor0, RunId(1)));
+  ASSERT_OK_AND_ASSIGN(auto event1_run1,
+                       events.CreateEvent(&executor1, RunId(1)));
+  ASSERT_OK_AND_ASSIGN(auto event0_run2,
+                       events.CreateEvent(&executor0, RunId(2)));
+  EXPECT_THAT(events.CreateEvent(&executor0, RunId(1)),
+              absl_testing::StatusIs(absl::StatusCode::kFailedPrecondition));
+  EXPECT_THAT(events.ExtractEvent(&executor1, RunId(2)),
+              absl_testing::StatusIs(absl::StatusCode::kFailedPrecondition));
+
+  ASSERT_OK_AND_ASSIGN(auto extracted0_run1,
+                       events.ExtractEvent(&executor0, RunId(1)));
+  EXPECT_EQ(extracted0_run1.GetAsyncValue(), event0_run1.GetAsyncValue());
+  EXPECT_THAT(events.ExtractEvent(&executor0, RunId(1)),
+              absl_testing::StatusIs(absl::StatusCode::kFailedPrecondition));
+
+  ASSERT_OK_AND_ASSIGN(auto extracted1_run1,
+                       events.ExtractEvent(&executor1, RunId(1)));
+  EXPECT_EQ(extracted1_run1.GetAsyncValue(), event1_run1.GetAsyncValue());
+
+  ASSERT_OK_AND_ASSIGN(auto extracted0_run2,
+                       events.ExtractEvent(&executor0, RunId(2)));
+  EXPECT_EQ(extracted0_run2.GetAsyncValue(), event0_run2.GetAsyncValue());
 }
 
 TEST(HostExecuteStartThunkTest, ProtoRoundTrip) {
@@ -941,10 +1002,12 @@ void BM_HostExecuteThunkOverhead(benchmark::State& state) {
   BufferAllocations allocations({arg, result}, 0, &allocator);
 
   Thunk::ExecutionScopedState scoped_state;
-  Thunk::InitializeParams init_params{.executor = stream_executor,
-                                      .buffer_allocations = &allocations,
-                                      .stream = stream.get(),
-                                      .execution_scoped_state = &scoped_state};
+  CommandBufferRequests command_buffer_requests;
+  Thunk::InitializeParams init_params(&command_buffer_requests);
+  init_params.executor = stream_executor;
+  init_params.buffer_allocations = &allocations;
+  init_params.stream = stream.get();
+  init_params.execution_scoped_state = &scoped_state;
   Thunk::ExecuteParams exec_params = Thunk::ExecuteParams::Create(
       service_executable_run_options, allocations, stream.get(), stream.get(),
       nullptr, nullptr, nullptr, {}, &scoped_state);

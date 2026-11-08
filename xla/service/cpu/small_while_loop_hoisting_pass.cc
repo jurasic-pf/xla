@@ -26,60 +26,130 @@ limitations under the License.
 #include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
+#include "xla/backends/cpu/codegen/target_machine_features.h"
 #include "xla/hlo/ir/hlo_computation.h"
 #include "xla/hlo/ir/hlo_instruction.h"
 #include "xla/hlo/ir/hlo_module.h"
 #include "xla/hlo/ir/hlo_opcode.h"
 #include "xla/service/collective_ops_utils.h"
 #include "xla/service/cpu/cpu_executable.h"
+#include "xla/service/cpu/dot_op_emitter.h"
+#include "xla/service/cpu/ir_emission_utils.h"
 #include "xla/service/hlo_cost_analysis.h"
 #include "xla/tsl/platform/errors.h"
 #include "xla/tsl/platform/statusor.h"
 #include "xla/util.h"
+#include "xla/xla_data.pb.h"
 
 namespace xla::cpu {
 
-static bool InstructionIsUnavailable(const HloInstruction* instr) {
+static bool IsSupportedDotElementType(PrimitiveType type) {
+  switch (type) {
+    case PRED:
+    case S8:
+    case U8:
+    case S16:
+    case U16:
+    case S32:
+    case U32:
+    case S64:
+    case U64:
+    case F16:
+    case F32:
+    case F64:
+    case C64:
+    case C128:
+      return true;
+    default:
+      return false;
+  }
+}
+
+// Hoisted loops are compiled into a single kernel, which only works for
+// instructions that ThunkEmitter lowers to kernels, copies or control flow.
+// Others (library calls, runtime state, I/O) would make ThunkEmitter emit the
+// loop as an ordinary call, so hoisting them gains nothing.
+static bool InstructionIsUnavailable(
+    const HloInstruction* instr,
+    const TargetMachineFeatures& target_machine_features) {
   switch (instr->opcode()) {
-    // The following instructions are not currently supported by the call thunk
-    // emitter due to how the legacy & thunk emitters interact; specifically,
-    // how the run options are passed.
     case HloOpcode::kCustomCall:
     case HloOpcode::kInfeed:
     case HloOpcode::kOutfeed:
-    case HloOpcode::kScatter:
     case HloOpcode::kSort:
     case HloOpcode::kFft:
     case HloOpcode::kPartitionId:
     case HloOpcode::kReplicaId:
+    case HloOpcode::kRngGetAndUpdateState:
       return true;
 
-    // Legacy call emitter does not support custom fusions.
+    // Custom fusions call into oneDNN or YNNPACK.
     case HloOpcode::kFusion:
       return instr->fusion_kind() == HloInstruction::FusionKind::kCustom;
+
+    case HloOpcode::kDot:
+      return !IsSupportedDotElementType(instr->shape().element_type()) ||
+             GetDotImplementationStrategy(instr->GetModule()->config(), *instr,
+                                          target_machine_features,
+                                          /*allow_runtime_calls=*/true) ==
+                 DotImplementationStrategy::kEigen;
+
+    // Convolutions that cannot use Eigen are wrapped into loop fusions.
+    case HloOpcode::kConvolution:
+      return CanUseEigenConvolution(*instr, target_machine_features);
 
     default:
       return IsCollective(instr);
   }
 }
 
-// Simple DFS check to see if a computation contains any instructions that are
-// "unavailable" for the call thunk emitter.
+// Returns whether `computation`, or a fusion computation nested in it, has a
+// dot that would call Eigen outside a fusion. Fusion emitters lower such dots
+// inline, but inside a hoisted loop they would run on one thread.
+static bool HasEigenDot(const HloComputation& computation,
+                        const TargetMachineFeatures& target_machine_features) {
+  for (const HloInstruction* instr : computation.instructions()) {
+    if (instr->opcode() == HloOpcode::kDot &&
+        GetDotImplementationStrategy(instr->GetModule()->config(), *instr,
+                                     target_machine_features,
+                                     /*allow_runtime_calls=*/true) ==
+            DotImplementationStrategy::kEigen) {
+      return true;
+    }
+    for (const HloComputation* called : instr->called_computations()) {
+      if (HasEigenDot(*called, target_machine_features)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// Returns whether `instr` or a computation it calls contains an instruction
+// that cannot be part of a hoisted loop kernel.
 static bool ContainsUnavailableInstruction(
     const HloInstruction* instr,
+    const TargetMachineFeatures& target_machine_features,
     absl::flat_hash_map<const HloInstruction*, bool>& has_unavailable_instr) {
   if (const auto itr = has_unavailable_instr.find(instr);
       itr != has_unavailable_instr.end()) {
     return itr->second;
   }
 
-  if (InstructionIsUnavailable(instr)) {
+  if (InstructionIsUnavailable(instr, target_machine_features)) {
     return has_unavailable_instr.insert({instr, true}).first->second;
   }
 
   for (const HloComputation* called_comp : instr->called_computations()) {
+    if (called_comp->IsFusionComputation()) {
+      if (HasEigenDot(*called_comp, target_machine_features)) {
+        return has_unavailable_instr.insert({instr, true}).first->second;
+      }
+      continue;
+    }
     for (const HloInstruction* sub_instr : called_comp->instructions()) {
-      if (ContainsUnavailableInstruction(sub_instr, has_unavailable_instr)) {
+      if (ContainsUnavailableInstruction(sub_instr, target_machine_features,
+                                         has_unavailable_instr)) {
         return has_unavailable_instr.insert({instr, true}).first->second;
       }
     }
@@ -89,8 +159,10 @@ static bool ContainsUnavailableInstruction(
 }
 
 SmallWhileLoopHoistingPass::SmallWhileLoopHoistingPass(
-    int64_t small_buffer_access_size)
-    : small_buffer_access_size_(small_buffer_access_size) {}
+    int64_t small_buffer_access_size,
+    const TargetMachineFeatures* target_machine_features)
+    : small_buffer_access_size_(small_buffer_access_size),
+      target_machine_features_(target_machine_features) {}
 
 absl::StatusOr<bool> SmallWhileLoopHoistingPass::RunImpl(
     HloModule* module,
@@ -104,7 +176,8 @@ absl::StatusOr<bool> SmallWhileLoopHoistingPass::RunImpl(
   bool changed = false;
   absl::flat_hash_map<const HloInstruction*, bool> has_unavailable_instr;
   for (HloInstruction* while_instr : while_instrs) {
-    if (ContainsUnavailableInstruction(while_instr, has_unavailable_instr)) {
+    if (ContainsUnavailableInstruction(while_instr, *target_machine_features_,
+                                       has_unavailable_instr)) {
       continue;
     }
 
