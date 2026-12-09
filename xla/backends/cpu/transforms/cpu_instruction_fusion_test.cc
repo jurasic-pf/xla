@@ -1100,6 +1100,47 @@ ENTRY main {
   EXPECT_FALSE(fused_something);
 }
 
+TEST_F(InstructionFusionTest, DoNotDuplicateMultiUseProducerIntoReduceWindow) {
+  absl::string_view module_string = R"(
+HloModule module
+
+add {
+  lhs = f32[] parameter(0)
+  rhs = f32[] parameter(1)
+  ROOT add = f32[] add(lhs, rhs)
+}
+
+ENTRY main {
+  a = f32[50,64]{1,0} parameter(0)
+  x = f32[50,64]{1,0} negate(a)
+  init = f32[] constant(0)
+  w = f32[50,2]{1,0} reduce-window(x, init), window={size=1x32 stride=1x32},
+    to_apply=add
+  r = f32[50]{0} reduce(w, init), dimensions={1}, to_apply=add
+  b = f32[50,64]{1,0} broadcast(r), dimensions={0}
+  s = f32[50,64]{1,0} subtract(x, b)
+  ROOT t = (f32[50]{0}, f32[50,64]{1,0}) tuple(r, s)
+}
+)";
+
+  ASSERT_OK_AND_ASSIGN(auto module,
+                       ParseAndReturnVerifiedModule(module_string));
+  ASSERT_OK_AND_ASSIGN(bool fused_something,
+                       CpuInstructionFusion(&alias_info_).Run(module.get()));
+  EXPECT_TRUE(fused_something);
+  const HloInstruction* reduce =
+      module->entry_computation()->root_instruction()->operand(0);
+  ASSERT_EQ(reduce->opcode(), HloOpcode::kReduce);
+  // The negate is computed once and read by both of its users.
+  const HloInstruction* negate =
+      module->entry_computation()->GetInstructionWithName("x");
+  ASSERT_NE(negate, nullptr);
+  EXPECT_THAT(negate->users(), ::testing::SizeIs(2));
+  EXPECT_THAT(reduce->operand(0), ::testing::AnyOf(
+                                      op::ReduceWindow(negate, op::Constant()),
+                                      op::Fusion(negate)));
+}
+
 TEST_F(OpcodeFusionTest, BigConstantNotInFusion) {
   absl::string_view module_string = R"(
 HloModule module

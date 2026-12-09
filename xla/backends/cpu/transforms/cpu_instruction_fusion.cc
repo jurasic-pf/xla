@@ -73,6 +73,14 @@ bool CanBeLoopFusedConsumer(const HloInstruction& hlo) {
   return CanBeLoopFused(hlo);
 }
 
+// A reduce-window is never fused as a producer, so inside a fusion it is
+// always the root.
+bool IsReduceWindowOrRootedAtOne(const HloInstruction& hlo) {
+  return hlo.opcode() == HloOpcode::kReduceWindow ||
+         (hlo.opcode() == HloOpcode::kFusion &&
+          hlo.fused_expression_root()->opcode() == HloOpcode::kReduceWindow);
+}
+
 bool IsNonComplexNonBatchedMatrixVectorDot(const HloInstruction* hlo) {
   const Shape& hlo_shape = hlo->shape();
   return !ShapeUtil::ElementIsComplex(hlo_shape) &&
@@ -518,6 +526,18 @@ FusionDecision CpuInstructionFusion::ShouldFuse(HloInstruction* consumer,
   }
 
   RETURN_IF_NOT_FUSIBLE(InstructionFusion::ShouldFuse(consumer, operand_index));
+
+  // Don't duplicate a producer that feeds a reduce-window. Checking all users,
+  // not just this consumer, keeps the result independent of fusion order.
+  if (FusionWouldDuplicate(*producer, *consumer) &&
+      producer->opcode() != HloOpcode::kConstant &&
+      producer->opcode() != HloOpcode::kBroadcast &&
+      absl::c_any_of(producer->users(), [](const HloInstruction* user) {
+        return IsReduceWindowOrRootedAtOne(*user);
+      })) {
+    return FusionDecision::Forbid(
+        "Do not duplicate producer into a reduce-window.");
+  }
 
   // Keep the number of distinct operands of a loop fusion within a budget.
   // Without one, long chains such as the pad-accumulate adjoints of stencil
